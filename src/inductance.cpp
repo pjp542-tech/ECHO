@@ -78,16 +78,30 @@ bool InductanceMeter::waitForEdge(){
 // Record an error and return NaN if the measurement fails.
 float InductanceMeter::measurePeriod()
 {
+    // Remove old captures from before/during the pulse.
     __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
+
+    // Ignore the first edge after releasing the pulse.
     if (!waitForEdge()){
         return invalid;
     }
     // Reading CCR2 clears CC2IF; CC2OF indicates a lost capture.
+    HAL_TIM_ReadCapturedValue(&htim2, TIM_CHANNEL_2);
+    if (__HAL_TIM_GET_FLAG(&htim2, TIM_FLAG_CC2OF) != RESET){
+        error = MeasurementResult::failure(MeasurementStatus::CaptureOverrun, "Timer capture overrun");
+        return invalid;
+    }
+
+    // Record the next rising edge.
+    if (!waitForEdge()){
+        return invalid;
+    }
     const uint32_t firstEdge = HAL_TIM_ReadCapturedValue(&htim2, TIM_CHANNEL_2);
     if (__HAL_TIM_GET_FLAG(&htim2, TIM_FLAG_CC2OF) != RESET){
         error = MeasurementResult::failure(MeasurementStatus::CaptureOverrun, "Timer capture overrun");
         return invalid;
     }
+    // Record the following rising edge.
     if (!waitForEdge()){
         return invalid;
     }

@@ -112,7 +112,8 @@ MeasurementResult InductanceMeter::read_measurement(){
     if (error.status != MeasurementStatus::NoReading){
         return error;
     }
-    if (!std::isfinite(period) || period <= 0.0f){
+    // Accept corrected periods from 5 to 100 microseconds, inclusive.
+    if (!std::isfinite(period) || period < 5.0f || period > 100.0f){
         return MeasurementResult::failure(MeasurementStatus::InvalidReading, "Invalid captured period");
     }
     // Convert period in microseconds to frequency in Hz.

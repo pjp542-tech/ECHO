@@ -6,11 +6,9 @@
 #include <cstdint>
 
 // Owns TIM2 channel 2, PA1 capture input and PA4 excitation while active.
-class InductanceMeter
-{
+class InductanceMeter{
 public:
-    enum class Status
-    {
+    enum class Status{
         Ok,
         HardwareUnavailable,
         ChannelConfigurationFailed,
@@ -29,15 +27,15 @@ public:
     void deactivate();
 
 private:
-    void set_pulse_output(bool output);
-    bool send_pulse();
-    bool wait_for_edge();
-    float measure_period();
+    void setPulseOutput(bool output);
+    bool sendPulse();
+    bool waitForEdge();
+    float measurePeriod();
 
-    HardwareManager &hardware_;
-    TIM_HandleTypeDef &timer_;
-    bool active_ = false;
-    MeasurementResult error_; // Reset at the start of every measurement.
+    HardwareManager &hardwareManager;
+    TIM_HandleTypeDef &htim2;
+    bool active = false;
+    MeasurementResult error; // Reset at the start of every measurement.
 };
 
 #endif

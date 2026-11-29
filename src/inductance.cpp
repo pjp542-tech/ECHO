@@ -2,45 +2,141 @@
 #include <cmath>
 #include <limits>
 
-namespace
-{
-// Circuit and timing calibration: edit here rather than in main.cpp.
-constexpr float capacitor_farads = 10e-9f;
-constexpr float period_correction = 1.1f; // Preserve the existing +10% correction.
-constexpr float ticks_per_microsecond = 10.0f;
-constexpr float pi = 3.1415927f;
-constexpr uint32_t pulse_ticks = 20; // 2 microseconds at 10 MHz.
-constexpr uint32_t edge_timeout_ms = 5;
-constexpr float invalid = std::numeric_limits<float>::quiet_NaN();
+namespace{
+// CIRCUIT VALUES
+const float capacitor = 0.00000001f; // 10 nF in farads
+const float pi = 3.1415927f;
+
+// At 10 MHz, the timer counts 10 times per microsecond.
+const float ticksPerMicrosecond = 10.0f;
+const float invalid = std::numeric_limits<float>::quiet_NaN();
 }
 
 InductanceMeter::InductanceMeter(HardwareManager &hardware)
-    : hardware_(hardware), timer_(hardware.timer())
-{
+    : hardwareManager(hardware), htim2(hardware.timer()){
 }
 
-void InductanceMeter::set_pulse_output(bool output)
-{
+// PIN FUNCTIONS
+
+// Change PA4 between an output and a disconnected input.
+void InductanceMeter::setPulseOutput(bool output){
     GPIO_InitTypeDef pin = {};
+
     pin.Pin = BoardPins::inductance_pulse.pin;
-    pin.Mode = output ? GPIO_MODE_OUTPUT_PP : GPIO_MODE_ANALOG;
     pin.Pull = GPIO_NOPULL;
     pin.Speed = GPIO_SPEED_FREQ_LOW;
+
+    if (output == true){
+        pin.Mode = GPIO_MODE_OUTPUT_PP;
+    }
+    else{
+        // Analogue mode leaves the pin high impedance.
+        pin.Mode = GPIO_MODE_ANALOG;
+    }
+
     HAL_GPIO_Init(BoardPins::inductance_pulse.port, &pin);
 }
 
-InductanceMeter::Status InductanceMeter::activate()
+// Send a short pulse into the LC circuit.
+bool InductanceMeter::sendPulse(){
+    // Prepare HIGH before enabling the output.
+    HardwareManager::write(BoardPins::inductance_pulse, GPIO_PIN_SET);
+    setPulseOutput(true);
+    const uint32_t start = __HAL_TIM_GET_COUNTER(&htim2);
+    const uint32_t watchdogStart = HAL_GetTick();
+    // 20 ticks at 10 MHz = 2 microseconds.
+    while (static_cast<uint32_t>(__HAL_TIM_GET_COUNTER(&htim2) - start) < 20){
+        // Release excitation even if the timer unexpectedly stops.
+        if (HAL_GetTick() - watchdogStart >= 1){
+            setPulseOutput(false);
+            error = MeasurementResult::failure(MeasurementStatus::TimerError, "Excitation pulse timeout");
+            return false;
+        }
+    }
+    // Disconnect the output so the circuit can oscillate.
+    setPulseOutput(false);
+    return true;
+}
+
+// MEASUREMENT FUNCTIONS
+
+// Wait for the comparator output to change from LOW to HIGH.
+bool InductanceMeter::waitForEdge(){
+    const uint32_t start = HAL_GetTick();
+
+    while (__HAL_TIM_GET_FLAG(&htim2, TIM_FLAG_CC2) == RESET){
+        // Stop waiting after 5 milliseconds.
+        if (HAL_GetTick() - start >= 5){
+            error = MeasurementResult::failure(MeasurementStatus::Timeout, "No captured edge in time");
+            return false;
+        }
+    }
+    return true;
+}
+
+// Return one oscillation period in microseconds.
+// Record an error and return NaN if the measurement fails.
+float InductanceMeter::measurePeriod()
 {
-    if (active_)
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
+    if (!waitForEdge()){
+        return invalid;
+    }
+    // Reading CCR2 clears CC2IF; CC2OF indicates a lost capture.
+    const uint32_t firstEdge = HAL_TIM_ReadCapturedValue(&htim2, TIM_CHANNEL_2);
+    if (__HAL_TIM_GET_FLAG(&htim2, TIM_FLAG_CC2OF) != RESET){
+        error = MeasurementResult::failure(MeasurementStatus::CaptureOverrun, "Timer capture overrun");
+        return invalid;
+    }
+    if (!waitForEdge()){
+        return invalid;
+    }
+    const uint32_t secondEdge = HAL_TIM_ReadCapturedValue(&htim2, TIM_CHANNEL_2);
+    if (__HAL_TIM_GET_FLAG(&htim2, TIM_FLAG_CC2OF) != RESET){
+        error = MeasurementResult::failure(MeasurementStatus::CaptureOverrun, "Timer capture overrun");
+        return invalid;
+    }
+    const uint32_t elapsedTicks = secondEdge - firstEdge; // Handles 32-bit counter wrap.
+    return elapsedTicks / ticksPerMicrosecond;
+}
+
+MeasurementResult InductanceMeter::read_measurement(){
+    error = {};
+    if (!active){
+        return MeasurementResult::failure(MeasurementStatus::Inactive, "Inductance inactive");
+    }
+    if (!sendPulse()){
+        return error;
+    }
+    const float period = measurePeriod() * 1.1f; // Add 10%.
+    if (error.status != MeasurementStatus::NoReading){
+        return error;
+    }
+    if (!std::isfinite(period) || period <= 0.0f){
+        return MeasurementResult::failure(MeasurementStatus::InvalidReading, "Invalid captured period");
+    }
+    // Convert period in microseconds to frequency in Hz.
+    const float frequency = 1000000.0f / period;
+    // Calculate inductance in henries.
+    const float inductance = 1.0f / (4.0f * pi * pi * frequency * frequency * capacitor);
+    return MeasurementResult::success(inductance);
+}
+
+// STARTUP AND SHUTDOWN
+InductanceMeter::Status InductanceMeter::activate(){
+    if (active){
         return Status::Ok;
-    if (!hardware_.try_acquire(this))
+    }
+    if (!hardwareManager.try_acquire(this)){
         return Status::HardwareUnavailable;
+    }
     __HAL_RCC_GPIOA_CLK_ENABLE();
-    set_pulse_output(false);
+    setPulseOutput(false);
     HardwareManager::write(BoardPins::inductance_pulse, GPIO_PIN_RESET);
 
     // Restore the capture pin from its idle high-impedance state.
     GPIO_InitTypeDef pin = {};
+
     pin.Pin = BoardPins::inductance_capture.pin;
     pin.Mode = GPIO_MODE_AF_PP;
     pin.Pull = GPIO_NOPULL;
@@ -54,106 +150,34 @@ InductanceMeter::Status InductanceMeter::activate()
     capture.ICPrescaler = TIM_ICPSC_DIV1;
     capture.ICFilter = 0;
     const bool configured =
-        HAL_TIM_IC_ConfigChannel(&timer_, &capture, TIM_CHANNEL_2) == HAL_OK;
-    if (!configured || HAL_TIM_IC_Start(&timer_, TIM_CHANNEL_2) != HAL_OK)
-    {
-        HAL_TIM_IC_Stop(&timer_, TIM_CHANNEL_2);
+        HAL_TIM_IC_ConfigChannel(&htim2, &capture, TIM_CHANNEL_2) == HAL_OK;
+    if (!configured || HAL_TIM_IC_Start(&htim2, TIM_CHANNEL_2) != HAL_OK){
+        HAL_TIM_IC_Stop(&htim2, TIM_CHANNEL_2);
         pin.Mode = GPIO_MODE_ANALOG;
         HAL_GPIO_Init(BoardPins::inductance_capture.port, &pin);
-        hardware_.release(this);
+        hardwareManager.release(this);
         return configured ? Status::TimerStartFailed : Status::ChannelConfigurationFailed;
     }
-    __HAL_TIM_CLEAR_FLAG(&timer_, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
-    active_ = true;
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
+    active = true;
     HAL_Delay(20);
     return Status::Ok;
 }
 
-bool InductanceMeter::send_pulse()
-{
-    HardwareManager::write(BoardPins::inductance_pulse, GPIO_PIN_SET);
-    set_pulse_output(true);
-    const uint32_t start = __HAL_TIM_GET_COUNTER(&timer_);
-    const uint32_t watchdog_start = HAL_GetTick();
-    while (static_cast<uint32_t>(__HAL_TIM_GET_COUNTER(&timer_) - start) < pulse_ticks)
-    {
-        // Release excitation even if the timer unexpectedly stops.
-        if (HAL_GetTick() - watchdog_start >= 1)
-        {
-            set_pulse_output(false);
-            error_ = MeasurementResult::failure(MeasurementStatus::TimerError, "Excitation pulse timeout");
-            return false;
-        }
-    }
-    set_pulse_output(false);
-    return true;
-}
-
-bool InductanceMeter::wait_for_edge()
-{
-    const uint32_t start = HAL_GetTick();
-    while (__HAL_TIM_GET_FLAG(&timer_, TIM_FLAG_CC2) == RESET)
-    {
-        if (HAL_GetTick() - start >= edge_timeout_ms) {
-            error_ = MeasurementResult::failure(MeasurementStatus::Timeout, "No captured edge in time");
-            return false;
-        }
-    }
-    return true;
-}
-
-float InductanceMeter::measure_period()
-{
-    __HAL_TIM_CLEAR_FLAG(&timer_, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
-    if (!wait_for_edge())
-        return invalid;
-    // Reading CCR2 clears CC2IF; CC2OF indicates a lost capture.
-    const uint32_t first = HAL_TIM_ReadCapturedValue(&timer_, TIM_CHANNEL_2);
-    if (__HAL_TIM_GET_FLAG(&timer_, TIM_FLAG_CC2OF) != RESET) {
-        error_ = MeasurementResult::failure(MeasurementStatus::CaptureOverrun, "Timer capture overrun");
-        return invalid;
-    }
-    if (!wait_for_edge())
-        return invalid;
-    const uint32_t second = HAL_TIM_ReadCapturedValue(&timer_, TIM_CHANNEL_2);
-    if (__HAL_TIM_GET_FLAG(&timer_, TIM_FLAG_CC2OF) != RESET) {
-        error_ = MeasurementResult::failure(MeasurementStatus::CaptureOverrun, "Timer capture overrun");
-        return invalid;
-    }
-    const uint32_t elapsed = second - first; // Handles 32-bit counter wrap.
-    return elapsed / ticks_per_microsecond;
-}
-
-MeasurementResult InductanceMeter::read_measurement()
-{
-    error_ = {};
-    if (!active_)
-        return MeasurementResult::failure(MeasurementStatus::Inactive, "Inductance inactive");
-    if (!send_pulse())
-        return error_;
-    const float period_us = measure_period() * period_correction;
-    if (error_.status != MeasurementStatus::NoReading)
-        return error_;
-    if (!std::isfinite(period_us) || period_us <= 0.0f)
-        return MeasurementResult::failure(MeasurementStatus::InvalidReading, "Invalid captured period");
-    const float frequency_hz = 1000000.0f / period_us;
-    return MeasurementResult::success(
-        1.0f / (4.0f * pi * pi * frequency_hz * frequency_hz * capacitor_farads));
-}
-
-void InductanceMeter::deactivate()
-{
-    if (!active_)
+void InductanceMeter::deactivate(){
+    if (!active){
         return;
-    set_pulse_output(false);
+    }
+    setPulseOutput(false);
     HardwareManager::write(BoardPins::inductance_pulse, GPIO_PIN_RESET);
-    HAL_TIM_IC_Stop(&timer_, TIM_CHANNEL_2);
-    __HAL_TIM_CLEAR_FLAG(&timer_, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
+    HAL_TIM_IC_Stop(&htim2, TIM_CHANNEL_2);
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
     GPIO_InitTypeDef pin = {};
+
     pin.Pin = BoardPins::inductance_capture.pin;
     pin.Mode = GPIO_MODE_ANALOG;
     pin.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(BoardPins::inductance_capture.port, &pin);
-    active_ = false;
-    hardware_.release(this);
+    active = false;
+    hardwareManager.release(this);
 }

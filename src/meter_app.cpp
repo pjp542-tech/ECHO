@@ -173,7 +173,7 @@ void MeterApp::change_row(int row)
 }
 
 void MeterApp::menu(){
-    component_meter_.stop();
+    component_meter_.stop();    
     state_ = State::Menu;
     current_row_ = 0;
     lcd_clear(&lcd_);

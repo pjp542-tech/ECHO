@@ -139,60 +139,57 @@ MeasurementResult InductanceMeter::read_measurement(){
 
 // STARTUP AND SHUTDOWN
 InductanceMeter::Status InductanceMeter::activate(){
-    if (active){
+    if (active){ // Already active.
         return Status::Ok;
     }
-    if (!hardwareManager.try_acquire(this)){
+    if (!hardwareManager.try_acquire(this)){ // Acquire shared hardware.
         return Status::HardwareUnavailable;
     }
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-    setPulseOutput(false);
+    __HAL_RCC_GPIOA_CLK_ENABLE(); // Enable GPIOA.
+    setPulseOutput(false); // Disconnect excitation.
     HardwareManager::write(BoardPins::inductance_pulse, GPIO_PIN_RESET);
-
-    // Restore the capture pin from its idle high-impedance state.
     GPIO_InitTypeDef pin = {};
 
     pin.Pin = BoardPins::inductance_capture.pin;
     pin.Mode = GPIO_MODE_AF_PP;
     pin.Pull = GPIO_NOPULL;
     pin.Speed = GPIO_SPEED_FREQ_LOW;
-    pin.Alternate = GPIO_AF1_TIM2;
+    pin.Alternate = GPIO_AF1_TIM2; // Connect PA1 to TIM2.
     HAL_GPIO_Init(BoardPins::inductance_capture.port, &pin);
-
     TIM_IC_InitTypeDef capture = {};
-    capture.ICPolarity = TIM_INPUTCHANNELPOLARITY_RISING;
+    capture.ICPolarity = TIM_INPUTCHANNELPOLARITY_RISING; // Rising edges.
     capture.ICSelection = TIM_ICSELECTION_DIRECTTI;
-    capture.ICPrescaler = TIM_ICPSC_DIV1;
-    capture.ICFilter = 0;
+    capture.ICPrescaler = TIM_ICPSC_DIV1; // Capture every edge.
+    capture.ICFilter = 0; // No input filter.
     const bool configured =
         HAL_TIM_IC_ConfigChannel(&htim2, &capture, TIM_CHANNEL_2) == HAL_OK;
     if (!configured || HAL_TIM_IC_Start(&htim2, TIM_CHANNEL_2) != HAL_OK){
-        HAL_TIM_IC_Stop(&htim2, TIM_CHANNEL_2);
+        HAL_TIM_IC_Stop(&htim2, TIM_CHANNEL_2); // Clean up failed startup.
         pin.Mode = GPIO_MODE_ANALOG;
         HAL_GPIO_Init(BoardPins::inductance_capture.port, &pin);
         hardwareManager.release(this);
         return configured ? Status::TimerStartFailed : Status::ChannelConfigurationFailed;
     }
-    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF); // Clear old capture flags.
     active = true;
     HAL_Delay(20);
     return Status::Ok;
 }
 
 void InductanceMeter::deactivate(){
-    if (!active){
+    if (!active){ // Already inactive.
         return;
     }
-    setPulseOutput(false);
+    setPulseOutput(false); // Disconnect excitation.
     HardwareManager::write(BoardPins::inductance_pulse, GPIO_PIN_RESET);
-    HAL_TIM_IC_Stop(&htim2, TIM_CHANNEL_2);
-    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF);
+    HAL_TIM_IC_Stop(&htim2, TIM_CHANNEL_2); // Stop capture.
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC2 | TIM_FLAG_CC2OF); // Clear old capture flags.
     GPIO_InitTypeDef pin = {};
 
     pin.Pin = BoardPins::inductance_capture.pin;
-    pin.Mode = GPIO_MODE_ANALOG;
+    pin.Mode = GPIO_MODE_ANALOG; // Leave PA1 high impedance.
     pin.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(BoardPins::inductance_capture.port, &pin);
     active = false;
-    hardwareManager.release(this);
+    hardwareManager.release(this); // Release shared hardware.
 }

@@ -52,6 +52,10 @@ private:
     void set_drive_pins_hiz();
     bool read_adc_channel_volts(uint32_t channel, float &volts);
     bool measure_direction(bool drive_a_high, float &v_drop);
+    float calculate_ideality_factor(float v1, float r_eff1,
+                                float v2, float r_eff2,
+                                float vcc = 3.30f,
+                                float temp_c = 22.0f)
 
     ADC_HandleTypeDef &adc_;
     bool active_ = false;

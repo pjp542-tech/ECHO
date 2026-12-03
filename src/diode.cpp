@@ -1,206 +1,136 @@
 #include "diode.h"
 #include <cmath>
+#include <initializer_list>
 
-namespace  
-{
-// Hardware calibration constants. Measure your board 3V3 rail and resistors to refine accuracy.
+namespace {
 constexpr float vcc_volts = 3.30f;
-constexpr float r1_ohms = 1000.0f;
-constexpr float r2_ohms = 1000.0f;
-constexpr float total_series_ohms = r1_ohms + r2_ohms;
-
-constexpr float adc_full_scale = 4095.0f;
-constexpr uint32_t adc_timeout_ms = 100;
-constexpr uint32_t settling_ms = 5;
-constexpr int sample_count = 8;
-
-// Classification thresholds in volts
+constexpr float series_ohms = 2000.0f; // R1 + R2
 constexpr float short_threshold_v = 0.10f;
 constexpr float open_threshold_v = 2.95f;
-
-// Drive pins: Drive A = PA5 (A4), Drive B = PB3 (D13)
-constexpr uint16_t drive_a_pin = GPIO_PIN_5; // GPIOA
-constexpr uint16_t drive_b_pin = GPIO_PIN_3; // GPIOB
-
-// Sense pins: Sense A = PA1 (A1 / ADC1_IN2), Sense B = PA0 (A0 / ADC1_IN1)
-constexpr uint16_t sense_a_pin = GPIO_PIN_1; // GPIOA
-constexpr uint16_t sense_b_pin = GPIO_PIN_0; // GPIOA
-} // namespace
-
-DiodeMeter::DiodeMeter(ADC_HandleTypeDef &adc)
-: adc_(adc)
-{
+constexpr int sample_count = 8;
+constexpr uint32_t sampling_time = ADC_SAMPLETIME_640CYCLES_5;
 }
 
-void DiodeMeter::set_drive_pins_output()
+DiodeMeter::DiodeMeter(HardwareManager& hardware)
+    : hardware_(hardware), adc_(hardware.adc())
 {
-HAL_GPIO_WritePin(GPIOA, drive_a_pin, GPIO_PIN_RESET);
-HAL_GPIO_WritePin(GPIOB, drive_b_pin, GPIO_PIN_RESET);
-
-GPIO_InitTypeDef gpio = {};
-gpio.Mode = GPIO_MODE_OUTPUT_PP;
-gpio.Pull = GPIO_NOPULL;
-gpio.Speed = GPIO_SPEED_FREQ_LOW;
-
-gpio.Pin = drive_a_pin;
-HAL_GPIO_Init(GPIOA, &gpio);
-
-gpio.Pin = drive_b_pin;
-HAL_GPIO_Init(GPIOB, &gpio);
-}
-
-void DiodeMeter::set_drive_pins_hiz()
-{
-GPIO_InitTypeDef gpio = {};
-gpio.Mode = GPIO_MODE_ANALOG;
-gpio.Pull = GPIO_NOPULL;
-
-gpio.Pin = drive_a_pin;
-HAL_GPIO_Init(GPIOA, &gpio);
-
-gpio.Pin = drive_b_pin;
-HAL_GPIO_Init(GPIOB, &gpio);
 }
 
 DiodeMeter::Status DiodeMeter::activate()
 {
-deactivate();
-
-__HAL_RCC_GPIOA_CLK_ENABLE();
-__HAL_RCC_GPIOB_CLK_ENABLE();
-
-// Configure sense pins PA1 (ADC1_IN2) and PA0 (ADC1_IN1) as analog inputs.
-GPIO_InitTypeDef sense = {};
-sense.Mode = GPIO_MODE_ANALOG;
-sense.Pull = GPIO_NOPULL;
-
-sense.Pin = sense_a_pin;
-HAL_GPIO_Init(GPIOA, &sense);
-
-sense.Pin = sense_b_pin;
-HAL_GPIO_Init(GPIOA, &sense);
-
-set_drive_pins_output();
-
-if (HAL_ADCEx_Calibration_Start(&adc_, ADC_SINGLE_ENDED) != HAL_OK)
-return Status::CalibrationFailed;
-
-active_ = true;
-return Status::Ok;
-}
-
-bool DiodeMeter::read_adc_channel_volts(uint32_t channel, float &volts)
-{
-ADC_ChannelConfTypeDef config = {};
-config.Channel = channel;
-config.Rank = ADC_REGULAR_RANK_1;
-config.SamplingTime = ADC_SAMPLETIME_640CYCLES_5;
-config.SingleDiff = ADC_SINGLE_ENDED;
-config.OffsetNumber = ADC_OFFSET_NONE;
-
-if (HAL_ADC_ConfigChannel(&adc_, &config) != HAL_OK)
-return false;
-
-uint32_t sum = 0;
-for (int i = 0; i < sample_count; ++i)
-{
-if (HAL_ADC_Start(&adc_) != HAL_OK)
-return false;
-const bool ready = (HAL_ADC_PollForConversion(&adc_, adc_timeout_ms) == HAL_OK);
-if (ready)
-sum += HAL_ADC_GetValue(&adc_);
-const bool stopped = (HAL_ADC_Stop(&adc_) == HAL_OK);
-if (!ready || !stopped)
-return false;
-}
-
-const float avg_counts = static_cast<float>(sum) / static_cast<float>(sample_count);
-volts = (avg_counts / adc_full_scale) * vcc_volts;
-return true;
-}
-
-bool DiodeMeter::measure_direction(bool drive_a_high, float &v_drop)
-{
-HAL_GPIO_WritePin(GPIOA, drive_a_pin, drive_a_high ? GPIO_PIN_SET : GPIO_PIN_RESET);
-HAL_GPIO_WritePin(GPIOB, drive_b_pin, drive_a_high ? GPIO_PIN_RESET : GPIO_PIN_SET);
-HAL_Delay(settling_ms);
-
-float va = 0.0f;
-float vb = 0.0f;
-const bool ok_a = read_adc_channel_volts(ADC_CHANNEL_2, va); // PA1 / Terminal A
-const bool ok_b = read_adc_channel_volts(ADC_CHANNEL_1, vb); // PA0 / Terminal B
-
-// Return both drive pins LOW between measurements to avoid continuous load current.
-HAL_GPIO_WritePin(GPIOA, drive_a_pin, GPIO_PIN_RESET);
-HAL_GPIO_WritePin(GPIOB, drive_b_pin, GPIO_PIN_RESET);
-
-if (!ok_a || !ok_b)
-return false;
-
-v_drop = drive_a_high ? (va - vb) : (vb - va);
-if (v_drop < 0.0f)
-v_drop = 0.0f;
-return true;
-}
-
-DiodeMeter::Measurement DiodeMeter::read_measurement()
-{
-Measurement result;
-if (!active_)
-{
-result.state = ResultState::Inactive;
-return result;
-}
-
-float v_ab = 0.0f;
-float v_ba = 0.0f;
-if (!measure_direction(true, v_ab) || !measure_direction(false, v_ba))
-{
-result.state = ResultState::ReadError;
-return result;
-}
-
-const bool conducts_ab = (v_ab >= short_threshold_v && v_ab <= open_threshold_v);
-const bool conducts_ba = (v_ba >= short_threshold_v && v_ba <= open_threshold_v);
-const bool short_ab = (v_ab < short_threshold_v);
-const bool short_ba = (v_ba < short_threshold_v);
-const bool open_ab = (v_ab > open_threshold_v);
-const bool open_ba = (v_ba > open_threshold_v);
-
-if (short_ab && short_ba)
-{
-result.state = ResultState::ShortCircuit;
-}
-else if (open_ab && open_ba)
-{
-result.state = ResultState::OpenCircuit;
-}
-else if (conducts_ab && open_ba)
-{
-result.state = ResultState::GoodForward;
-result.forward_voltage_v = v_ab;
-result.forward_current_ma = ((vcc_volts - v_ab) / total_series_ohms) * 1000.0f;
-}
-else if (conducts_ba && open_ab)
-{
-result.state = ResultState::GoodReverse;
-result.forward_voltage_v = v_ba;
-result.forward_current_ma = ((vcc_volts - v_ba) / total_series_ohms) * 1000.0f;
-}
-else
-{
-result.state = ResultState::FaultyLeaky;
-result.forward_voltage_v = (v_ab < v_ba) ? v_ab : v_ba;
-}
-
-return result;
+    if (active_) return Status::Ok;
+    if (!hardware_.try_acquire(this)) return Status::HardwareUnavailable;
+    if (!hardware_.configure_adc(BoardPins::diode_sense_a, BoardPins::diode_channel_a, sampling_time) ||
+        !hardware_.configure_adc(BoardPins::rc_sense, BoardPins::rc_channel, sampling_time)) {
+        hardware_.release(this);
+        return Status::ChannelConfigurationFailed;
+    }
+    for (Pin pin : {BoardPins::diode_drive_a, BoardPins::diode_drive_b}) {
+        HardwareManager::write(pin, GPIO_PIN_RESET);
+        HardwareManager::configure_pin(pin, GPIO_MODE_OUTPUT_PP);
+    }
+    active_ = true;
+    return Status::Ok;
 }
 
 void DiodeMeter::deactivate()
 {
-if (!active_)
-return;
-HAL_ADC_Stop(&adc_);
-set_drive_pins_hiz();
-active_ = false;
+    if (!active_) return;
+    HAL_ADC_Stop(&adc_);
+    HardwareManager::configure_pin(BoardPins::diode_drive_a, GPIO_MODE_ANALOG);
+    HardwareManager::configure_pin(BoardPins::diode_drive_b, GPIO_MODE_ANALOG);
+    active_ = false;
+    hardware_.release(this);
+}
+
+MeasurementStatus DiodeMeter::read_volts(Pin pin, uint32_t channel, float& volts)
+{
+    if (!hardware_.configure_adc(pin, channel, sampling_time))
+        return MeasurementStatus::AdcError;
+    uint32_t sum = 0;
+    for (int i = 0; i < sample_count; ++i) {
+        if (HAL_ADC_Start(&adc_) != HAL_OK)
+            return MeasurementStatus::AdcError;
+        const auto status = HAL_ADC_PollForConversion(&adc_, 100);
+        if (status == HAL_OK) sum += HAL_ADC_GetValue(&adc_);
+        if (HAL_ADC_Stop(&adc_) != HAL_OK) return MeasurementStatus::AdcError;
+        if (status == HAL_TIMEOUT) return MeasurementStatus::Timeout;
+        if (status != HAL_OK) return MeasurementStatus::AdcError;
+    }
+    volts = sum * (vcc_volts / (sample_count * 4095.0f));
+    return MeasurementStatus::Ok;
+}
+
+MeasurementStatus DiodeMeter::measure_direction(bool a_high, float& drop)
+{
+    const Pin source = a_high ? BoardPins::diode_drive_a : BoardPins::diode_drive_b;
+    HardwareManager::write(source, GPIO_PIN_SET);
+    HAL_Delay(5);
+    float va, vb;
+    auto status = read_volts(BoardPins::diode_sense_a, BoardPins::diode_channel_a, va);
+    if (status == MeasurementStatus::Ok)
+        status = read_volts(BoardPins::rc_sense, BoardPins::rc_channel, vb);
+    HardwareManager::write(source, GPIO_PIN_RESET);
+    if (status == MeasurementStatus::Ok)
+        drop = std::fmax(0.0f, a_high ? va - vb : vb - va);
+    return status;
+}
+
+MeasurementResult DiodeMeter::read_measurement(Details* details)
+{
+    Details reading{};
+    if (details) *details = reading;
+    if (!active_)
+        return MeasurementResult::failure(MeasurementStatus::Inactive, "Diode meter inactive");
+    float ab, ba;
+    auto status = measure_direction(true, ab);
+    if (status == MeasurementStatus::Ok) status = measure_direction(false, ba);
+    if (status != MeasurementStatus::Ok)
+        return MeasurementResult::failure(status, status == MeasurementStatus::Timeout
+            ? "Diode ADC timeout" : "Diode ADC read failed");
+
+    const bool open_ab = ab > open_threshold_v;
+    const bool open_ba = ba > open_threshold_v;
+    const float vf = std::fmin(ab, ba);
+    if (open_ab && open_ba) reading.state = ResultState::OpenCircuit;
+    else if (ab < short_threshold_v && ba < short_threshold_v) reading.state = ResultState::ShortCircuit;
+    else if (open_ab != open_ba && vf >= short_threshold_v) {
+        reading.state = open_ba ? ResultState::GoodForward : ResultState::GoodReverse;
+        reading.forward_current_ma = (vcc_volts - vf) * 1000.0f / series_ohms;
+        if (details) *details = reading;
+        return MeasurementResult::success(vf);
+    } else reading.state = ResultState::FaultyLeaky;
+
+    if (details) *details = reading;
+    const char* message = "Leaky or resistive";
+    if (reading.state == ResultState::OpenCircuit) message = "Open circuit";
+    if (reading.state == ResultState::ShortCircuit) message = "Short circuit";
+    return MeasurementResult::failure(MeasurementStatus::OutOfRange, message);
+}
+
+// Computes diode ideality factor n from two forward-bias measurements.
+// Requires r_eff1 > r_eff2 so that I2 > I1 and v2 > v1.
+// Returns NAN if the reading is invalid or saturated.
+float DiodeMeter::calculate_ideality_factor(float v1, float r_eff1,
+                                float v2, float r_eff2,
+                                float vcc,
+                                float temp_c)
+{
+    constexpr float k_boltzmann = 1.380649e-23f;
+    constexpr float q_electron = 1.602176634e-19f;
+    const float invalid = std::numeric_limits<float>::quiet_NaN();
+
+    if (!(r_eff1 > r_eff2 && r_eff2 > 0.0f && temp_c > -273.15f) ||
+        v1 <= 0.05f || v2 <= v1 || v1 >= vcc || v2 >= vcc)
+        return invalid;
+
+    const float i1 = (vcc - v1) / r_eff1;
+    const float i2 = (vcc - v2) / r_eff2;
+    if (i1 <= 0.0f || i2 <= i1)
+        return invalid;
+
+    const float temp_k = temp_c + 273.15f;
+    const float v_thermal = (k_boltzmann * temp_k) / q_electron;
+
+    return (v2 - v1) / (v_thermal * std::log(i2 / i1));
 }

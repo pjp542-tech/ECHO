@@ -26,22 +26,26 @@ TODO Salah
 
 ## Diode meter
 
-Use a floating, unpowered diode between terminals A and B. The pin assignments
-below supersede the GPIO labels in the original diode schematic.
+Connect the two floating test terminals to the crocodile clips through the
+rotary selector in its diode position. Either diode orientation works.
+
+![Five-pin diode meter schematic](docs/images/diode-meter-schematic.png)
 
 | Connection | NUCLEO-G431KB pin |
 |---|---|
-| Drive A through R1 (1 kOhm) to terminal A | D9 (PA8) |
+| Drive A1 through R1 (1 kOhm) to terminal A | D9 (PA8) |
+| Drive A2 through R3 (10 kOhm) to terminal A | D12 (PB4) |
 | Sense terminal A directly | D3 (PB0, ADC1_IN15) |
 | Drive B through R2 (1 kOhm) to terminal B | D10 (PA11) |
 | Sense terminal B directly | A0 (PA0, ADC1_IN1), shared R/C test node |
 
-Leave the R/C socket empty during a diode test and remove the diode before
-measuring R or C. Both diode drives go high impedance when diode mode exits.
-A good diode displays its anode-to-cathode direction, forward drop and current
-estimated from the nominal 3.30 V supply and 2 kOhm series path. Drops below
-0.10 V in both directions indicate a short. Drops above 2.95 V in both
-directions appear open, including LEDs beyond the available test voltage.
+Keep the ground return of the R/C circuit disconnected from the clips during
+diode tests. The firmware tests both polarities with A1 (2 kOhm total), then
+uses A2 (11 kOhm total) in the conducting direction. The unused A pin stays
+high impedance. The LCD reports voltage and estimated current from the 2 kOhm
+test and estimates ideality factor from both forward drops, assuming 3.30 V
+and a junction temperature of 22 C. If the drops do not yield a valid
+estimate, the voltage, current and orientation remain available.
 
 ## Buttons
 

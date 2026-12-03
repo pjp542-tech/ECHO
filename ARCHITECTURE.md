@@ -86,7 +86,7 @@ What each class does.
 
 ### DiodeMeter
 
-Measures both bias directions under the shared hardware lock. The common result carries forward voltage in volts or an error. The controller also publishes orientation or fault classification and estimated forward current in milliamps.
+Measures both bias directions under the shared hardware lock. The common result carries forward voltage in volts or an error. The controller also publishes orientation or fault classification and estimated forward current in milliamps, plus the two-current estimate in `latest().diode.ideality_factor` (NaN when unavailable).
 
 ### InductanceMeter
 

@@ -11,6 +11,7 @@ public:
     struct Details {
         ResultState state = ResultState::NoReading;
         float forward_current_ma = std::numeric_limits<float>::quiet_NaN();
+        float ideality_factor = std::numeric_limits<float>::quiet_NaN(); // Two-point estimate at 22 C.
     };
 
     explicit DiodeMeter(HardwareManager& hardware);
@@ -26,7 +27,7 @@ public:
 
 private:
     MeasurementStatus read_volts(Pin pin, uint32_t channel, float& volts);
-    MeasurementStatus measure_direction(bool a_high, float& drop);
+    MeasurementStatus measure_direction(Pin drive_a, bool a_high, float& drop);
     HardwareManager& hardware_;
     ADC_HandleTypeDef& adc_;
     bool active_ = false;

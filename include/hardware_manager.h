@@ -21,6 +21,7 @@ inline const Pin rc_ranges[] = {
     {GPIOA, GPIO_PIN_10}  // D0: 1 Mohm (previously PA7/A6)
 };
 inline const Pin diode_drive_a{GPIOA, GPIO_PIN_8};   // D9, through R1 to A
+inline const Pin diode_drive_a2{GPIOB, GPIO_PIN_4};  // D12, through R3 (10 kohm) to A
 inline const Pin diode_drive_b{GPIOA, GPIO_PIN_11};  // D10, through R2 to B
 inline const Pin diode_sense_a{GPIOB, GPIO_PIN_0};   // D3, ADC1_IN15; B uses rc_sense
 inline constexpr uint32_t diode_channel_a = ADC_CHANNEL_15;

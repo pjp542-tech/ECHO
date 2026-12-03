@@ -1,14 +1,20 @@
 #include "diode.h"
 #include <cmath>
-#include <initializer_list>
 
 namespace {
 constexpr float vcc_volts = 3.30f;
-constexpr float series_ohms = 2000.0f; // R1 + R2
+constexpr float high_current_ohms = 2000.0f; // R1 + R2
+constexpr float low_current_ohms = 11000.0f; // R3 + R2
 constexpr float short_threshold_v = 0.10f;
 constexpr float open_threshold_v = 2.95f;
 constexpr int sample_count = 8;
 constexpr uint32_t sampling_time = ADC_SAMPLETIME_640CYCLES_5;
+
+MeasurementResult adc_failure(MeasurementStatus status)
+{
+    return MeasurementResult::failure(status, status == MeasurementStatus::Timeout
+        ? "Diode ADC timeout" : "Diode ADC read failed");
+}
 }
 
 DiodeMeter::DiodeMeter(HardwareManager& hardware)
@@ -25,10 +31,8 @@ DiodeMeter::Status DiodeMeter::activate()
         hardware_.release(this);
         return Status::ChannelConfigurationFailed;
     }
-    for (Pin pin : {BoardPins::diode_drive_a, BoardPins::diode_drive_b}) {
-        HardwareManager::write(pin, GPIO_PIN_RESET);
-        HardwareManager::configure_pin(pin, GPIO_MODE_OUTPUT_PP);
-    }
+    HardwareManager::write(BoardPins::diode_drive_b, GPIO_PIN_RESET);
+    HardwareManager::configure_pin(BoardPins::diode_drive_b, GPIO_MODE_OUTPUT_PP);
     active_ = true;
     return Status::Ok;
 }
@@ -37,7 +41,7 @@ void DiodeMeter::deactivate()
 {
     if (!active_) return;
     HAL_ADC_Stop(&adc_);
-    HardwareManager::configure_pin(BoardPins::diode_drive_a, GPIO_MODE_ANALOG);
+    // Both A paths are already high impedance between acquisitions.
     HardwareManager::configure_pin(BoardPins::diode_drive_b, GPIO_MODE_ANALOG);
     active_ = false;
     hardware_.release(this);
@@ -61,16 +65,19 @@ MeasurementStatus DiodeMeter::read_volts(Pin pin, uint32_t channel, float& volts
     return MeasurementStatus::Ok;
 }
 
-MeasurementStatus DiodeMeter::measure_direction(bool a_high, float& drop)
+MeasurementStatus DiodeMeter::measure_direction(Pin drive_a, bool a_high, float& drop)
 {
-    const Pin source = a_high ? BoardPins::diode_drive_a : BoardPins::diode_drive_b;
-    HardwareManager::write(source, GPIO_PIN_SET);
+    // The previous acquisition released its A pin before returning.
+    HardwareManager::write(drive_a, a_high ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    HardwareManager::configure_pin(drive_a, GPIO_MODE_OUTPUT_PP);
+    HardwareManager::write(BoardPins::diode_drive_b, a_high ? GPIO_PIN_RESET : GPIO_PIN_SET);
     HAL_Delay(5);
     float va, vb;
     auto status = read_volts(BoardPins::diode_sense_a, BoardPins::diode_channel_a, va);
     if (status == MeasurementStatus::Ok)
         status = read_volts(BoardPins::rc_sense, BoardPins::rc_channel, vb);
-    HardwareManager::write(source, GPIO_PIN_RESET);
+    HardwareManager::configure_pin(drive_a, GPIO_MODE_ANALOG);
+    HardwareManager::write(BoardPins::diode_drive_b, GPIO_PIN_RESET);
     if (status == MeasurementStatus::Ok)
         drop = std::fmax(0.0f, a_high ? va - vb : vb - va);
     return status;
@@ -83,11 +90,10 @@ MeasurementResult DiodeMeter::read_measurement(Details* details)
     if (!active_)
         return MeasurementResult::failure(MeasurementStatus::Inactive, "Diode meter inactive");
     float ab, ba;
-    auto status = measure_direction(true, ab);
-    if (status == MeasurementStatus::Ok) status = measure_direction(false, ba);
+    auto status = measure_direction(BoardPins::diode_drive_a, true, ab);
+    if (status == MeasurementStatus::Ok) status = measure_direction(BoardPins::diode_drive_a, false, ba);
     if (status != MeasurementStatus::Ok)
-        return MeasurementResult::failure(status, status == MeasurementStatus::Timeout
-            ? "Diode ADC timeout" : "Diode ADC read failed");
+        return adc_failure(status);
 
     const bool open_ab = ab > open_threshold_v;
     const bool open_ba = ba > open_threshold_v;
@@ -95,8 +101,13 @@ MeasurementResult DiodeMeter::read_measurement(Details* details)
     if (open_ab && open_ba) reading.state = ResultState::OpenCircuit;
     else if (ab < short_threshold_v && ba < short_threshold_v) reading.state = ResultState::ShortCircuit;
     else if (open_ab != open_ba && vf >= short_threshold_v) {
+        float low_current_vf;
+        status = measure_direction(BoardPins::diode_drive_a2, open_ba, low_current_vf);
+        if (status != MeasurementStatus::Ok) return adc_failure(status);
+        reading.ideality_factor = calculate_ideality_factor(low_current_vf, low_current_ohms,
+                                                            vf, high_current_ohms, vcc_volts);
         reading.state = open_ba ? ResultState::GoodForward : ResultState::GoodReverse;
-        reading.forward_current_ma = (vcc_volts - vf) * 1000.0f / series_ohms;
+        reading.forward_current_ma = (vcc_volts - vf) * 1000.0f / high_current_ohms;
         if (details) *details = reading;
         return MeasurementResult::success(vf);
     } else reading.state = ResultState::FaultyLeaky;

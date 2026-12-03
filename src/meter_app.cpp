@@ -61,7 +61,13 @@ void MeterApp::display_result(const char* Value) {
             std::snprintf(line, sizeof(line), "%.3f V  %.2f mA",
                           result.value, result.diode.forward_current_ma);
             lcd_print(&lcd_, 1, line);
-            break;
+            if (std::isfinite(result.diode.ideality_factor))
+                std::snprintf(line, sizeof(line), "Ideality n = %.2f", result.diode.ideality_factor);
+            else
+                std::snprintf(line, sizeof(line), "Ideality unavailable");
+            lcd_print(&lcd_, 2, line);
+            lcd_print(&lcd_, 3, "Hold:Menu Tap:Repeat");
+            return;
         }
         case ComponentMeter::Mode::Resistance:
             lcd_print(&lcd_, 0, "Resistance");

@@ -24,7 +24,6 @@ inline const Pin inductance_capture{GPIOA, GPIO_PIN_1}; // A1, TIM2_CH2 AF1
 inline const Pin inductance_pulse{GPIOA, GPIO_PIN_4};   // A3
 inline const Pin lcd_scl{GPIOA, GPIO_PIN_15};           // D5 / A5 bridge alias
 inline const Pin lcd_sda{GPIOB, GPIO_PIN_7};            // D4 / A4 bridge alias
-inline const Pin modebtn{GPIOB, GPIO_PIN_4};              // D12, switch to GND
 inline const Pin measurebtn{GPIOB, GPIO_PIN_5};              // D11, switch to GND
 inline constexpr uint32_t rc_channel = ADC_CHANNEL_1;
 }

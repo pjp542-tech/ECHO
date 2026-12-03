@@ -3,7 +3,7 @@
 #include <cstdio>
 
 MeterApp::MeterApp(HardwareManager& hardware)
-    : component_meter_(hardware), buttons_(BoardPins::modebtn, BoardPins::measurebtn),
+    : component_meter_(hardware), buttons_(BoardPins::measurebtn),
       lcd_{&hardware.i2c(), 0x27 << 1}
 {
 }
@@ -19,21 +19,7 @@ bool MeterApp::begin()
     return meter_ready;
 }
 
-void MeterApp::avg_measurement() {
-    // update() returns false between acquisitions: never reuse latest() then.
-    if (!component_meter_.update()) return;
-    const ComponentMeter::Result result = component_meter_.latest();
-    if (result.status != ComponentMeter::Status::Ok) {
-        state_ = State::Ready;
-        display_error(result);
-        return;
-    }
-    sample_sum_ += result.value;
-    if (++sample_count_ == num_samples) {
-        state_ = State::Ready;
-        display_result(sanatise_result(static_cast<float>(sample_sum_ / num_samples)));
-    }
-}
+
 
 const char* MeterApp::sanatise_result(float result)
 {
@@ -67,6 +53,7 @@ void MeterApp::display_result(const char* Value) {
         // Display the measured value with appropriate units
     switch (component_meter_.mode()) {
 
+        //to do add diode mode
         case ComponentMeter::Mode::Resistance:
             lcd_print(&lcd_, 0, "Resistance");
             {
@@ -97,8 +84,8 @@ void MeterApp::display_result(const char* Value) {
             break;
     }
 
-    lcd_print(&lcd_, 2, "Mode: Menu");
-    lcd_print(&lcd_, 3, "Measure: Repeat");
+    lcd_print(&lcd_, 2, "Hold: Menu");
+    lcd_print(&lcd_, 3, "Press: Repeat");
 }
 
 void MeterApp::display_error(ComponentMeter::Result result) {
@@ -127,11 +114,30 @@ void MeterApp::display_error(ComponentMeter::Result result) {
         lcd_print(&lcd_, row, line);
     }
 }
+
+
+void MeterApp::avg_measurement() {
+    // update() returns false between acquisitions: never reuse latest() then.
+    if (!component_meter_.update()) return;
+    const auto result = component_meter_.latest();
+    if (result.status != ComponentMeter::Status::Ok) {
+        state_ = State::Ready;
+        display_error(result);
+        return;
+    }
+    sample_sum_ += result.value;
+    if (++sample_count_ == num_samples) {
+        state_ = State::Ready;
+        display_result(sanatise_result(static_cast<float>(sample_sum_ / num_samples)));
+    }
+}
+
+
 void MeterApp::get_measurement()
 {
     lcd_clear(&lcd_);
     lcd_print(&lcd_, 1, "Measuring...");
-    lcd_print(&lcd_, 3, "Mode: Cancel");
+    lcd_print(&lcd_, 3, "Hold: Cancel");
     sample_count_ = 0;
     sample_sum_ = 0.0;
     state_ = State::Measuring;
@@ -144,9 +150,11 @@ void MeterApp::selected_meter(int choice)
     lcd_clear(&lcd_);
     ComponentMeter::Mode mode;
     switch (choice) {
-        case 0: mode = ComponentMeter::Mode::Resistance; lcd_print(&lcd_, 0, "Resistance"); break;
-        case 1: mode = ComponentMeter::Mode::Capacitance; lcd_print(&lcd_, 0, "Capacitance"); break;
-        case 2: mode = ComponentMeter::Mode::Inductance; lcd_print(&lcd_, 0, "Inductance"); break;
+        //to do add diode mode
+        case 0: mode = ComponentMeter::Mode::Diode; lcd_print(&lcd_, 0, "Diode"); break;
+        case 1: mode = ComponentMeter::Mode::Inductance; lcd_print(&lcd_, 0, "Inductance"); break;
+        case 2: mode = ComponentMeter::Mode::Capacitance; lcd_print(&lcd_, 0, "Capacitance"); break;
+        case 3: mode = ComponentMeter::Mode::Resistance; lcd_print(&lcd_, 0, "Resistance"); break;
         default: return; // Invalid choice, do nothing
     }
     if (!component_meter_.select_mode(mode)) {
@@ -161,13 +169,12 @@ void MeterApp::selected_meter(int choice)
 }
 void MeterApp::change_row(int row)
 {
-    if (row < 0 || row >= 3) return;
+    if (row < 0 || row >= 4) return;
 
-    // Menu choices 0..2 occupy LCD rows 1..3. Only redraw the markers.
-    for (int choice = 0; choice < 3; ++choice) {
-        lcd_gotoxy(&lcd_, 0, choice + 1);
+    for (int choice = 0; choice < 4; ++choice) {
+        lcd_gotoxy(&lcd_, 0, choice);
         lcd_putchar(&lcd_, choice == row ? '>' : ' ');
-        lcd_gotoxy(&lcd_, 19, choice + 1);
+        lcd_gotoxy(&lcd_, 19, choice);
         lcd_putchar(&lcd_, choice == row ? '<' : ' ');
     }
 }
@@ -175,30 +182,31 @@ void MeterApp::change_row(int row)
 void MeterApp::menu(){
     component_meter_.stop();    
     state_ = State::Menu;
-    current_row_ = 0;
+
+    current_row_ = -1;
     lcd_clear(&lcd_);
-    lcd_print(&lcd_, 0, "Select Meter:");
-    lcd_print(&lcd_, 1, "  1. Resistance");
-    lcd_print(&lcd_, 2, "  2. Capacitance");
-    lcd_print(&lcd_, 3, "  3. Inductance");
-    change_row(current_row_);
+    lcd_print(&lcd_, 0, "  1. Diode");
+    lcd_print(&lcd_, 1, "  2. Inductance");
+    lcd_print(&lcd_, 2, "  3. Capacitance");
+    lcd_print(&lcd_, 3, "  4. Resistance");
 
 }
 
 void MeterApp::update()
 {
     const Buttons::Events events = buttons_.poll();
-    if (state_ == State::Menu) {
-        if (events.modebtn_pressed) {
-            current_row_ = (current_row_ + 1) % 3;
-            change_row(current_row_);
-        } else if (events.measurebtn_pressed) {
-            selected_meter(current_row_);
-        }
+    if (events.measurebtn_held) {
+        if (state_ != State::Menu) menu();
         return;
     }
-    if (events.modebtn_pressed) {
-        menu(); // Also cancels an unfinished average and releases the hardware.
+    if (state_ == State::Menu) {
+        const auto selection = buttons_.get_mode();
+        if (!selection.ADC_OK) return;
+        if (selection.mode != current_row_) {
+            current_row_ = selection.mode;
+            change_row(current_row_);
+        }
+        if (events.measurebtn_pressed) selected_meter(current_row_);
         return;
     }
     if (state_ == State::Error) {

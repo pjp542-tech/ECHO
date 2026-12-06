@@ -15,7 +15,7 @@ public:
     
 
 private:
-    // Highlight the zero-based menu choice (0..2) on LCD rows 1..3.
+    // Highlight the zero-based menu choice on the corresponding LCD row.
     void menu();
     void change_row(int row);
     void selected_meter(int choice);
@@ -33,6 +33,9 @@ private:
     enum class State { Menu, Ready, Measuring, Error };
     State state_ = State::Menu;
     int current_row_ = 0;
+    int candidate_row_ = -1;
+    uint32_t candidate_since_ms_ = 0;
+    static constexpr uint32_t selector_settle_ms = 30;
     unsigned sample_count_ = 0;
     double sample_sum_ = 0.0;
     static constexpr unsigned num_samples = 10;

@@ -204,6 +204,7 @@ void MeterApp::menu(){
     state_ = State::Menu;
 
     current_row_ = -1;
+    candidate_row_ = -1;
     lcd_clear(&lcd_);
     lcd_print(&lcd_, 0, "  1. Diode");
     lcd_print(&lcd_, 1, "  2. Inductance");
@@ -221,7 +222,16 @@ void MeterApp::update()
     }
     if (state_ == State::Menu) {
         const auto selection = buttons_.get_mode();
-        if (!selection.ADC_OK) return;
+        if (!selection.ADC_OK) {
+            candidate_row_ = -1;
+            return;
+        }
+        const uint32_t now = HAL_GetTick();
+        if (selection.mode != candidate_row_) {
+            candidate_row_ = selection.mode;
+            candidate_since_ms_ = now;
+        }
+        if (now - candidate_since_ms_ < selector_settle_ms) return;
         if (selection.mode != current_row_) {
             current_row_ = selection.mode;
             change_row(current_row_);

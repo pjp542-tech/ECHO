@@ -12,8 +12,19 @@ constexpr uint32_t sampling_time = ADC_SAMPLETIME_640CYCLES_5;
 
 MeasurementResult adc_failure(MeasurementStatus status)
 {
-    return MeasurementResult::failure(status, status == MeasurementStatus::Timeout
-        ? "Diode ADC timeout" : "Diode ADC read failed");
+    if (status == MeasurementStatus::Timeout) {
+        return MeasurementResult::failure(status, "Diode ADC timeout");
+    }
+    return MeasurementResult::failure(status, "Diode ADC read failed");
+}
+
+MeasurementResult diode_fault(DiodeMeter::Details* details, DiodeMeter::ResultState state,
+                              const char* message)
+{
+    if (details) {
+        details->state = state;
+    }
+    return MeasurementResult::failure(MeasurementStatus::OutOfRange, message);
 }
 }
 
@@ -51,15 +62,25 @@ MeasurementStatus DiodeMeter::read_volts(Pin pin, uint32_t channel, float& volts
 {
     if (!hardware_.configure_adc(pin, channel, sampling_time))
         return MeasurementStatus::AdcError;
+    // Average eight readings to reduce noise. The 12-bit ADC reads 4095 at 3.30 V.
     uint32_t sum = 0;
     for (int i = 0; i < sample_count; ++i) {
         if (HAL_ADC_Start(&adc_) != HAL_OK)
             return MeasurementStatus::AdcError;
         const auto status = HAL_ADC_PollForConversion(&adc_, 100);
-        if (status == HAL_OK) sum += HAL_ADC_GetValue(&adc_);
-        if (HAL_ADC_Stop(&adc_) != HAL_OK) return MeasurementStatus::AdcError;
-        if (status == HAL_TIMEOUT) return MeasurementStatus::Timeout;
-        if (status != HAL_OK) return MeasurementStatus::AdcError;
+        if (status == HAL_OK) {
+            sum += HAL_ADC_GetValue(&adc_);
+        }
+        // Stop the ADC even when the conversion timed out.
+        if (HAL_ADC_Stop(&adc_) != HAL_OK) {
+            return MeasurementStatus::AdcError;
+        }
+        if (status == HAL_TIMEOUT) {
+            return MeasurementStatus::Timeout;
+        }
+        if (status != HAL_OK) {
+            return MeasurementStatus::AdcError;
+        }
     }
     volts = sum * (vcc_volts / (sample_count * 4095.0f));
     return MeasurementStatus::Ok;
@@ -67,7 +88,7 @@ MeasurementStatus DiodeMeter::read_volts(Pin pin, uint32_t channel, float& volts
 
 MeasurementStatus DiodeMeter::measure_direction(Pin drive_a, bool a_high, float& drop)
 {
-    // The previous acquisition released its A pin before returning.
+    // Drive the two ends in opposite directions and let the voltage settle.
     HardwareManager::write(drive_a, a_high ? GPIO_PIN_SET : GPIO_PIN_RESET);
     HardwareManager::configure_pin(drive_a, GPIO_MODE_OUTPUT_PP);
     HardwareManager::write(BoardPins::diode_drive_b, a_high ? GPIO_PIN_RESET : GPIO_PIN_SET);
@@ -76,6 +97,7 @@ MeasurementStatus DiodeMeter::measure_direction(Pin drive_a, bool a_high, float&
     auto status = read_volts(BoardPins::diode_sense_a, BoardPins::diode_channel_a, va);
     if (status == MeasurementStatus::Ok)
         status = read_volts(BoardPins::rc_sense, BoardPins::rc_channel, vb);
+    // Disconnect the A drive path and leave B low, even if a read failed.
     HardwareManager::configure_pin(drive_a, GPIO_MODE_ANALOG);
     HardwareManager::write(BoardPins::diode_drive_b, GPIO_PIN_RESET);
     if (status == MeasurementStatus::Ok)
@@ -85,38 +107,55 @@ MeasurementStatus DiodeMeter::measure_direction(Pin drive_a, bool a_high, float&
 
 MeasurementResult DiodeMeter::read_measurement(Details* details)
 {
-    Details reading{};
-    if (details) *details = reading;
-    if (!active_)
+    if (details) {
+        *details = Details{};
+    }
+    if (!active_) {
         return MeasurementResult::failure(MeasurementStatus::Inactive, "Diode meter inactive");
-    float ab, ba;
-    auto status = measure_direction(BoardPins::diode_drive_a, true, ab);
-    if (status == MeasurementStatus::Ok) status = measure_direction(BoardPins::diode_drive_a, false, ba);
-    if (status != MeasurementStatus::Ok)
+    }
+
+    // Test both directions with the same resistor so the drops can be compared.
+    float drop_ab, drop_ba;
+    auto status = measure_direction(BoardPins::diode_drive_a, true, drop_ab);
+    if (status != MeasurementStatus::Ok) {
         return adc_failure(status);
+    }
+    status = measure_direction(BoardPins::diode_drive_a, false, drop_ba);
+    if (status != MeasurementStatus::Ok) {
+        return adc_failure(status);
+    }
 
-    const bool open_ab = ab > open_threshold_v;
-    const bool open_ba = ba > open_threshold_v;
-    const float vf = std::fmin(ab, ba);
-    if (open_ab && open_ba) reading.state = ResultState::OpenCircuit;
-    else if (ab < short_threshold_v && ba < short_threshold_v) reading.state = ResultState::ShortCircuit;
-    else if (open_ab != open_ba && vf >= short_threshold_v) {
-        float low_current_vf;
-        status = measure_direction(BoardPins::diode_drive_a2, open_ba, low_current_vf);
-        if (status != MeasurementStatus::Ok) return adc_failure(status);
-        reading.ideality_factor = calculate_ideality_factor(low_current_vf, low_current_ohms,
-                                                            vf, high_current_ohms, vcc_volts);
-        reading.state = open_ba ? ResultState::GoodForward : ResultState::GoodReverse;
-        reading.forward_current_ma = (vcc_volts - vf) * 1000.0f / high_current_ohms;
-        if (details) *details = reading;
-        return MeasurementResult::success(vf);
-    } else reading.state = ResultState::FaultyLeaky;
+    const bool open_ab = drop_ab > open_threshold_v;
+    const bool open_ba = drop_ba > open_threshold_v;
+    if (open_ab && open_ba) {
+        return diode_fault(details, ResultState::OpenCircuit, "Open circuit");
+    }
+    if (drop_ab < short_threshold_v && drop_ba < short_threshold_v) {
+        return diode_fault(details, ResultState::ShortCircuit, "Short circuit");
+    }
 
-    if (details) *details = reading;
-    const char* message = "Leaky or resistive";
-    if (reading.state == ResultState::OpenCircuit) message = "Open circuit";
-    if (reading.state == ResultState::ShortCircuit) message = "Short circuit";
-    return MeasurementResult::failure(MeasurementStatus::OutOfRange, message);
+    // A good diode blocks one direction. The smaller drop is its forward voltage.
+    const float forward_volts = std::fmin(drop_ab, drop_ba);
+    if (open_ab == open_ba || forward_volts < short_threshold_v) {
+        return diode_fault(details, ResultState::FaultyLeaky, "Leaky or resistive");
+    }
+
+    // If B to A was blocked, A to B was forward. Repeat the forward test
+    // with the larger resistor to get a second reading at a lower current.
+    const bool anode_at_a = open_ba;
+    float low_current_volts;
+    status = measure_direction(BoardPins::diode_drive_a2, anode_at_a, low_current_volts);
+    if (status != MeasurementStatus::Ok) {
+        return adc_failure(status);
+    }
+
+    if (details) {
+        details->state = anode_at_a ? ResultState::GoodForward : ResultState::GoodReverse;
+        details->forward_current_ma = (vcc_volts - forward_volts) * 1000.0f / high_current_ohms;
+        details->ideality_factor = calculate_ideality_factor(low_current_volts, low_current_ohms,
+                                                             forward_volts, high_current_ohms, vcc_volts);
+    }
+    return MeasurementResult::success(forward_volts);
 }
 
 // Computes diode ideality factor n from two forward-bias measurements.

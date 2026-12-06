@@ -1,5 +1,5 @@
 # ECHO
-Project ECHO is a modularly desgined LCD meter built on the NUCLEO-G431KB. In its current form it measures, resistance capacitance and inductance. Displays the result on a 20x4 I2C LCD. The meter is controled with two buttons.
+ECHO measures resistance, capacitance, inductance and diode forward voltage on the NUCLEO-G431KB. Select a meter with the rotary selector and press Measure to see the result on the 20x4 I2C LCD.
 ## Getting setup
 - First check the hardware guide in WIRING.md.
 - Install the recommend VScode extentions.

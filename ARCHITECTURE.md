@@ -4,7 +4,7 @@ This document outlines the structure of the ECHO student project.
 
 ## Bird's-eye view
 
-ECHO is a component meter built on a NUCLEO-G431KB. It measures resistance, capacitance and inductance, shows the result on a 20x4 I2C LCD and is controlled with two buttons. It measures unpowered components that are out of circuit.
+ECHO is a component meter built on a NUCLEO-G431KB. It measures resistance, capacitance, inductance and diode forward voltage, shows the result on a 20x4 I2C LCD and is controlled with two buttons. It measures unpowered components that are out of circuit.
 
 ### Board
 
@@ -12,7 +12,7 @@ The STM32CubeMX-generated setup code and ST's HAL. It starts the board's periphe
 
 ### Meters
 
-One class each for resistance, capacitance and inductance. A meter owns its pins only between `activate()` and `deactivate()`, and reports every outcome as `MeasurementResult`.
+One class each for resistance, capacitance, inductance and diode forward voltage. A meter owns its pins only between `activate()` and `deactivate()`, and reports every outcome as `MeasurementResult`.
 
 ### Display and buttons
 
@@ -48,7 +48,7 @@ What each class does.
 
 ### ComponentMeter
 
-- `ComponentMeter(hardware)` — Creates the three meter objects using the same hardware manager.
+- `ComponentMeter(hardware)` — Creates the four meter objects using the same hardware manager.
 - `begin(initial_mode = Mode::None)` — Initialises shared hardware with no active meter by default; MeterApp selects a mode after a menu choice.
 - `select_mode(mode)` — Releases the previous meter and activates the requested one.
 - `stop()` — Deactivates the current meter and clears the latest result while preserving the sequence counter.
@@ -83,6 +83,10 @@ What each class does.
 - Measures capacitance by timing how long the capacitor takes to discharge using formula `C = dt / (R ln 4)`. Where dt is the time it takes to discharge from 80-20 percent.
 - The meter picks from one of 4 resistors with a quick charge on the 1k resistor and estimating the capaitance.
 - Results out of range are reported as "too large" or "too small".
+
+### DiodeMeter
+
+Measures both bias directions under the shared hardware lock. The common result carries forward voltage in volts or an error. The controller also publishes orientation or fault classification and estimated forward current in milliamps, plus the two-current estimate in `latest().diode.ideality_factor` (NaN when unavailable).
 
 ### InductanceMeter
 

@@ -17,7 +17,7 @@ MeasurementResult activation_result(ActivationStatus status, const char* configu
 }
 
 ComponentMeter::ComponentMeter(HardwareManager& hardware)
-    : hardware_(hardware), resistance_(hardware), capacitance_(hardware), inductance_(hardware)
+    : hardware_(hardware), resistance_(hardware), capacitance_(hardware), inductance_(hardware), diode_(hardware)
 {
 }
 
@@ -39,6 +39,7 @@ void ComponentMeter::stop()
     case Mode::Resistance: resistance_.deactivate(); break;
     case Mode::Capacitance: capacitance_.deactivate(); break;
     case Mode::Inductance: inductance_.deactivate(); break;
+    case Mode::Diode: diode_.deactivate(); break;
     case Mode::None: break;
     }
     mode_ = Mode::None;
@@ -71,6 +72,8 @@ bool ComponentMeter::select_mode(Mode mode)
     case Mode::Inductance:
         activation = activation_result(inductance_.activate(), "Capture channel setup failed",
                                        "Inductance timer start failed"); break;
+    case Mode::Diode:
+        activation = activation_result(diode_.activate(), "Diode ADC setup failed"); break;
     case Mode::None: return true;
     }
     result_.mode = mode;
@@ -95,16 +98,18 @@ bool ComponentMeter::update()
     if (!measurement_due())
         return false;
     MeasurementResult measurement;
+    DiodeMeter::Details diode;
     switch (mode_) {
     case Mode::Resistance: measurement = resistance_.read_measurement(); break;
     case Mode::Capacitance: measurement = capacitance_.read_measurement(); break;
     case Mode::Inductance: measurement = inductance_.read_measurement(); break;
+    case Mode::Diode: measurement = diode_.read_measurement(&diode); break;
     case Mode::None: return false;
     }
     last_completed_ms_ = HAL_GetTick();
     measured_ = true;
     if (measurement.status == Status::Ok && !std::isfinite(measurement.value))
         measurement = MeasurementResult::failure(Status::InvalidReading, "Non-finite measurement");
-    result_ = {mode_, measurement.value, measurement.status, measurement.error_message};
+    result_ = {mode_, measurement.value, measurement.status, measurement.error_message, diode};
     return true;
 }

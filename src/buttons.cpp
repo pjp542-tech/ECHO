@@ -1,5 +1,4 @@
 #include "buttons.h"
-#include <cstdlib>
 
 extern "C" ADC_HandleTypeDef hadc2;
 
@@ -41,16 +40,9 @@ Buttons::Events Buttons::poll()
 
 int Buttons::position(int adc_value)
 {
-    //Diode, Inductance, Capacitance, Resistance
-    int arr[4] = {0, 1024, 2048, 3072}; // ADC thresholds for each menu choice
-    int closest_index = 0;
-
-    for (int i = 1; i < 4; i++) {
-    if (std::abs(arr[i] - adc_value) < std::abs(arr[closest_index] - adc_value)) {
-        closest_index = i;
-    }
-}
-    return closest_index;
+    // At 3.3 V full scale, adjacent switch positions are 1.1 V apart.
+    constexpr int counts_per_position = 4095 / 3;
+    return (adc_value + counts_per_position / 2) / counts_per_position;
 }
 
 

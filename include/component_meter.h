@@ -2,19 +2,21 @@
 #define ECHO_COMPONENT_METER_H
 
 #include "resistance.h"
+#include "diode.h"
 #include "capacitance.h"
 #include "inductance.h"
 #include <limits>
 
 class ComponentMeter {
 public:
-    enum class Mode { None, Resistance, Capacitance, Inductance };
+    enum class Mode { None, Resistance, Capacitance, Inductance, Diode };
     using Status = MeasurementStatus;
     struct Result {
         Mode mode = Mode::None;
-        float value = std::numeric_limits<float>::quiet_NaN(); // ohms / farads / henries
+        float value = std::numeric_limits<float>::quiet_NaN(); // ohms / farads / henries / volts
         Status status = Status::NoReading;
         const char* error_message = ""; // Static text, empty when no error.
+        DiodeMeter::Details diode{};
     };
 
     explicit ComponentMeter(HardwareManager& hardware);
@@ -33,6 +35,7 @@ private:
     ResistanceMeter resistance_;
     CapacitanceMeter capacitance_;
     InductanceMeter inductance_;
+    DiodeMeter diode_;
     Mode mode_ = Mode::None;
     Result result_;
     uint32_t last_completed_ms_ = 0;

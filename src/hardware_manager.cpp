@@ -27,6 +27,10 @@ bool HardwareManager::begin()
         configure_pin(pin, GPIO_MODE_ANALOG);
         write(pin, GPIO_PIN_RESET);
     }
+    configure_pin(BoardPins::diode_drive_a, GPIO_MODE_ANALOG);
+    configure_pin(BoardPins::diode_drive_a2, GPIO_MODE_ANALOG);
+    configure_pin(BoardPins::diode_drive_b, GPIO_MODE_ANALOG);
+    configure_pin(BoardPins::diode_sense_a, GPIO_MODE_ANALOG);
     configure_pin(BoardPins::inductance_pulse, GPIO_MODE_ANALOG);
     configure_pin(BoardPins::inductance_capture, GPIO_MODE_ANALOG);
     configure_pin(BoardPins::rc_sense, GPIO_MODE_ANALOG);

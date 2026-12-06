@@ -19,7 +19,7 @@ enum class MeasurementStatus {
 };
 
 struct MeasurementResult {
-    // Base SI units: ohms, farads or henries. Only valid when status == Ok.
+    // Base SI units: ohms, farads, henries or volts. Only valid when status == Ok.
     float value = std::numeric_limits<float>::quiet_NaN();
     MeasurementStatus status = MeasurementStatus::NoReading;
     // Static string literals only: safe to copy results, no heap allocation.

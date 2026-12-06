@@ -53,7 +53,22 @@ void MeterApp::display_result(const char* Value) {
         // Display the measured value with appropriate units
     switch (component_meter_.mode()) {
 
-        //to do add diode mode
+        case ComponentMeter::Mode::Diode: {
+            const auto& result = component_meter_.latest();
+            lcd_print(&lcd_, 0, result.diode.state == DiodeMeter::ResultState::GoodForward
+                ? "Diode A -> B" : "Diode B -> A");
+            char line[32];
+            std::snprintf(line, sizeof(line), "%.3f V  %.2f mA",
+                          result.value, result.diode.forward_current_ma);
+            lcd_print(&lcd_, 1, line);
+            if (std::isfinite(result.diode.ideality_factor))
+                std::snprintf(line, sizeof(line), "Ideality n = %.2f", result.diode.ideality_factor);
+            else
+                std::snprintf(line, sizeof(line), "Ideality unavailable");
+            lcd_print(&lcd_, 2, line);
+            lcd_print(&lcd_, 3, "Hold:Menu Tap:Repeat");
+            return;
+        }
         case ComponentMeter::Mode::Resistance:
             lcd_print(&lcd_, 0, "Resistance");
             {
@@ -125,6 +140,12 @@ void MeterApp::avg_measurement() {
         display_error(result);
         return;
     }
+    // Each diode reading already averages both terminals in both orientations.
+    if (result.mode == ComponentMeter::Mode::Diode) {
+        state_ = State::Ready;
+        display_result("");
+        return;
+    }
     sample_sum_ += result.value;
     if (++sample_count_ == num_samples) {
         state_ = State::Ready;
@@ -150,7 +171,6 @@ void MeterApp::selected_meter(int choice)
     lcd_clear(&lcd_);
     ComponentMeter::Mode mode;
     switch (choice) {
-        //to do add diode mode
         case 0: mode = ComponentMeter::Mode::Diode; lcd_print(&lcd_, 0, "Diode"); break;
         case 1: mode = ComponentMeter::Mode::Inductance; lcd_print(&lcd_, 0, "Inductance"); break;
         case 2: mode = ComponentMeter::Mode::Capacitance; lcd_print(&lcd_, 0, "Capacitance"); break;
@@ -184,6 +204,7 @@ void MeterApp::menu(){
     state_ = State::Menu;
 
     current_row_ = -1;
+    candidate_row_ = -1;
     lcd_clear(&lcd_);
     lcd_print(&lcd_, 0, "  1. Diode");
     lcd_print(&lcd_, 1, "  2. Inductance");
@@ -201,7 +222,16 @@ void MeterApp::update()
     }
     if (state_ == State::Menu) {
         const auto selection = buttons_.get_mode();
-        if (!selection.ADC_OK) return;
+        if (!selection.ADC_OK) {
+            candidate_row_ = -1;
+            return;
+        }
+        const uint32_t now = HAL_GetTick();
+        if (selection.mode != candidate_row_) {
+            candidate_row_ = selection.mode;
+            candidate_since_ms_ = now;
+        }
+        if (now - candidate_since_ms_ < selector_settle_ms) return;
         if (selection.mode != current_row_) {
             current_row_ = selection.mode;
             change_row(current_row_);

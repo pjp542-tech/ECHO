@@ -12,6 +12,8 @@ public:
         ResultState state = ResultState::NoReading;
         float forward_current_ma = std::numeric_limits<float>::quiet_NaN();
         float ideality_factor = std::numeric_limits<float>::quiet_NaN(); // Two-point estimate at 22 C.
+        float drop_ab_volts = std::numeric_limits<float>::quiet_NaN();
+        float drop_ba_volts = std::numeric_limits<float>::quiet_NaN();
     };
 
     explicit DiodeMeter(HardwareManager& hardware);
@@ -26,6 +28,7 @@ public:
                                            float vcc = 3.30f, float temp_c = 22.0f);
 
 private:
+    MeasurementResult measure_once(Details* details);
     MeasurementStatus read_volts(Pin pin, uint32_t channel, float& volts);
     MeasurementStatus measure_direction(Pin drive_a, bool a_high, float& drop);
     HardwareManager& hardware_;

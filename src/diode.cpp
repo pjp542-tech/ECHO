@@ -8,6 +8,7 @@ constexpr float low_current_ohms = 11000.0f; // R3 + R2
 constexpr float short_threshold_v = 0.10f;
 constexpr float open_threshold_v = 2.95f;
 constexpr int sample_count = 8;
+constexpr int max_ideality_retries = 2;
 constexpr uint32_t sampling_time = ADC_SAMPLETIME_640CYCLES_5;
 
 MeasurementResult adc_failure(MeasurementStatus status)
@@ -107,6 +108,22 @@ MeasurementStatus DiodeMeter::measure_direction(Pin drive_a, bool a_high, float&
 
 MeasurementResult DiodeMeter::read_measurement(Details* details)
 {
+    auto result = measure_once(details);
+    // A small change between the two forward readings can invalidate the estimate.
+    // Give the contacts time to settle and take a fresh pair, as Repeat would.
+    for (int retry = 0; retry < max_ideality_retries; ++retry) {
+        if (result.status != MeasurementStatus::Ok || !details ||
+            std::isfinite(details->ideality_factor)) {
+            break;
+        }
+        HAL_Delay(20);
+        result = measure_once(details);
+    }
+    return result;
+}
+
+MeasurementResult DiodeMeter::measure_once(Details* details)
+{
     if (details) {
         *details = Details{};
     }
@@ -125,6 +142,11 @@ MeasurementResult DiodeMeter::read_measurement(Details* details)
         return adc_failure(status);
     }
 
+    // Keep both drops so the LCD can show what triggered a fault.
+    if (details) {
+        details->drop_ab_volts = drop_ab;
+        details->drop_ba_volts = drop_ba;
+    }
     const bool open_ab = drop_ab > open_threshold_v;
     const bool open_ba = drop_ba > open_threshold_v;
     if (open_ab && open_ba) {

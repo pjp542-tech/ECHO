@@ -108,6 +108,17 @@ void MeterApp::display_error(ComponentMeter::Result result) {
     if (message == nullptr || *message == '\0')
         message = "No reading available";
     lcd_clear(&lcd_);
+    if (result.mode == ComponentMeter::Mode::Diode &&
+        result.status == ComponentMeter::Status::OutOfRange) {
+        char line[21];
+        lcd_print(&lcd_, 0, message);
+        std::snprintf(line, sizeof(line), "A -> B: %.3f V", result.diode.drop_ab_volts);
+        lcd_print(&lcd_, 1, line);
+        std::snprintf(line, sizeof(line), "B -> A: %.3f V", result.diode.drop_ba_volts);
+        lcd_print(&lcd_, 2, line);
+        lcd_print(&lcd_, 3, "Hold:Menu Tap:Repeat");
+        return;
+    }
     lcd_print(&lcd_, 0, "       Error");
     for (uint8_t row = 1; row < 4 && *message; ++row) {
         while (*message == ' ' || *message == '\r') ++message;
